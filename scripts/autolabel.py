@@ -16,13 +16,16 @@ Per frame
        overlaps a higher-scoring box (IoU) or lies mostly inside it (IoS).
     5. Fuse the two models with Weighted Boxes Fusion and record which models
        found each fused box.
+    6. Decide: a box is accepted as a label when both models found it, or its
+       fused score is at least accept.min_score. Other boxes are kept as
+       review candidates (accepted = 0), not dropped.
 
 Output: one JSON per clip, out_dir/<clip>.json
     {"params": {...},
-     "frames": {"<frame path>": [[x1, y1, x2, y2, score, models], ...]}}
+     "frames": {"<frame path>": [[x1, y1, x2, y2, score, models, accepted], ...]}}
 Coordinates are native frame pixels; models is "rtdetr+owlv2", "rtdetr" or
-"owlv2". A frame with no detections has an empty list. Re-running updates only
-the frames processed in that run.
+"owlv2"; accepted is 1 or 0. A frame with no detections has an empty list.
+Re-running updates only the frames processed in that run.
 
 Examples
     python scripts/autolabel.py --clips train_2 --limit 5
@@ -183,7 +186,8 @@ def detect_frame(model, img: np.ndarray, upscale: float, cfg: dict) -> tuple[np.
 # --------------------------------------------------------------------------- #
 # Fusion
 # --------------------------------------------------------------------------- #
-def fuse(per_model: dict[str, tuple[np.ndarray, np.ndarray]], w: int, h: int, f: dict) -> list[list]:
+def fuse(per_model: dict[str, tuple[np.ndarray, np.ndarray]], w: int, h: int, f: dict,
+         min_score: float) -> list[list]:
     names = list(per_model)
     norm = np.array([w, h, w, h], dtype=np.float32)
     boxes = [np.clip(per_model[n][0] / norm, 0, 1).tolist() for n in names]
@@ -204,8 +208,9 @@ def fuse(per_model: dict[str, tuple[np.ndarray, np.ndarray]], w: int, h: int, f:
                          .max(1).values.numpy() >= f["iou"])
     out = []
     for i, (b, s) in enumerate(zip(fb, fs)):
-        models = "+".join(n for n, fnd in zip(names, found) if fnd[i]) or "+".join(names)
-        out.append([*(round(float(v), 1) for v in b), round(float(s), 4), models])
+        hits = [n for n, fnd in zip(names, found) if fnd[i]] or names
+        accepted = int(len(hits) == len(names) or s >= min_score)
+        out.append([*(round(float(v), 1) for v in b), round(float(s), 4), "+".join(hits), accepted])
     return out
 
 
@@ -275,12 +280,15 @@ def main() -> None:
             if img is None:
                 sys.exit(f"Could not read {frames_dir / path}")
             per_model = {m.name: detect_frame(m, img, upscale, cfg) for m in models}
-            fused = fuse(per_model, img.shape[1], img.shape[0], cfg["fusion"])
+            fused = fuse(per_model, img.shape[1], img.shape[0], cfg["fusion"],
+                         cfg["accept"]["min_score"])
             result["frames"][path] = fused
             both = sum(1 for b in fused if "+" in b[5])
+            accepted = sum(b[6] for b in fused)
             print(f"[{clip}] {Path(path).name}: " +
                   "  ".join(f"{n} {len(per_model[n][0])}" for n in per_model) +
-                  f"  -> fused {len(fused)} (both {both})  {time.time() - t0:.1f} s")
+                  f"  -> fused {len(fused)} (both {both}), accepted {accepted}"
+                  f"  {time.time() - t0:.1f} s")
         result["frames"] = dict(sorted(result["frames"].items()))
         out_path.write_text(json.dumps(result, indent=1), encoding="utf-8")
         print(f"Saved {out_path}")
