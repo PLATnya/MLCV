@@ -21,6 +21,8 @@ videos/
 *.MP4
 *.MOV
 
+
+docs/
 # Short demo video for the deliverable stays committed
 !docs/media/*.mp4
 
