@@ -8,6 +8,7 @@
 
 # ---------- Local info ----------
 *.md
+!README.md
 *.pdf
 
 # ---------- Data (rebuilt by scripts) ----------
