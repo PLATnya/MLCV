@@ -1,0 +1,117 @@
+# =========================================================
+# Aerial vehicle detection: .gitignore
+# Committed: scripts/, configs/, labels/ (text), docs/,
+#            README, shipped weights, demo media
+# Ignored:   raw videos, extracted frames, tiles, runs,
+#            downloaded labeler weights, caches
+# =========================================================
+
+# ---------- Local info ----------
+*.md
+*.pdf
+
+# ---------- Data (rebuilt by scripts) ----------
+data/
+videos/
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.MP4
+*.MOV
+
+# Short demo video for the deliverable stays committed
+!docs/media/*.mp4
+
+# ---------- Labels ----------
+# Label text files (labels/v0_auto, labels/v1_reviewed) ARE committed.
+# Ignore caches and bulky exports only.
+*.cache
+labels/**/*.zip
+labels/**/masks/
+labels/**/*.npy
+labels/**/*.npz
+
+# ---------- Training / inference outputs ----------
+runs/
+outputs/
+predictions/
+wandb/
+mlruns/
+lightning_logs/
+tb_logs/
+*.tfevents.*
+
+# ---------- Model weights ----------
+# Ignore all weights (labeler models, teacher, intermediate checkpoints) ...
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.engine
+*.tflite
+*.bin
+# ... except the shipped detector
+!weights/ship/
+!weights/ship/*.pt
+!weights/ship/*.onnx
+
+# Hugging Face / torch hub caches if pointed inside the repo
+.cache/
+hf_cache/
+checkpoints/
+
+# ---------- Review tools ----------
+# CVAT docker volumes, FiftyOne DB, Label Studio data
+cvat_data/
+cvat/
+.fiftyone/
+fiftyone_db/
+label_studio_data/
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+.conda/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# ---------- Secrets / local config ----------
+.env
+.env.*
+!.env.example
+*.key
+secrets/
+
+# ---------- Editors / OS ----------
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------- Scratch ----------
+tmp/
+scratch/
+*.log
+!docs/**/*.log
