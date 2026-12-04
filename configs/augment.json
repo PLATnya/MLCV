@@ -1,0 +1,18 @@
+{
+  "out_dir": "data/augmented",
+  "video_crf": 16,
+  "presets": {
+    "mirror": {"flip": "h"},
+    "flip_v": {"flip": "v"},
+    "rot90": {"rotate": 90},
+    "rot180": {"rotate": 180},
+    "rot270": {"rotate": 270},
+    "topdown_mix": {"flip": "h", "rotate": 90},
+    "warm_evening": {"hue": -6, "saturation": 1.25, "brightness": 0.9},
+    "overcast": {"saturation": 0.7, "brightness": 0.85},
+    "harsh_sun": {"saturation": 1.1, "brightness": 1.25},
+    "dusk": {"hue": 8, "saturation": 0.85, "brightness": 0.6},
+    "center_crop": {"crop": {"p1": [0.25, 0.25], "p2": [0.75, 0.75], "units": "rel"}},
+    "bottom_half": {"crop": {"p1": [0.0, 0.5], "p2": [1.0, 1.0], "units": "rel"}}
+  }
+}
