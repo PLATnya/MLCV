@@ -8,7 +8,8 @@
     "train_4"
   ],
   "eval_clips": [
-    "eval"
+    "eval",
+    "eval2"
   ],
   "train_fps": 2.0,
   "eval_fps": 10.0,
