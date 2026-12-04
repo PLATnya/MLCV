@@ -1,0 +1,20 @@
+{
+  "videos_dir": "videos",
+  "out_dir": "data/frames",
+  "train_clips": [
+    "train_1",
+    "train_2",
+    "train_3",
+    "train_4"
+  ],
+  "eval_clips": [
+    "eval"
+  ],
+  "train_fps": 2.0,
+  "eval_fps": 10.0,
+  "png_compression": 3,
+  "dedup_thresh": 0.1,
+  "dedup_pixel_delta": 25,
+  "dedup_width": 480,
+  "workers": 4
+}
