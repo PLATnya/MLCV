@@ -42,8 +42,8 @@ python scripts/evaluate.py --run-dir runs/<name> --config configs/evaluate_eval.
 | Both bands have data | `eval2` adds 200–400 m vehicles (see Data) |
 | Under 500k parameters | 370,156 (267,940 as shipped, without the training-only head) |
 
-All of it runs on one laptop: 32 GB RAM, 8 GB GPU.
-
+#### All of it runs on one laptop: 32 GB RAM, 8 GB GPU.
+#### Used only clips from the task
 ### Data
 - Clips: `train_1`–`train_4` for training, `eval` and `eval2` for the final test.
 - `eval` has no vehicles at 200–400 m, so `eval2` was made from `train_1` with `augment.py` (frames 288–575, centre crop, mirrored, rotated 90°, warmer). It shares scenes with training.
@@ -96,10 +96,15 @@ Final detector: `runs/yolo26_p34_5fps_refined/weights/best.pt`, thresholds 0.30 
 ![eval](result_images/eval_random_frames.png)
 ![eval2](result_images/eval2_random_frames.png)
 
+#### Why results on 0-200 are so bad
 - **0–200 m is almost all `eval`, 200–400 m is all `eval2`.**
 - **Far band holds up** (mAP 0.74), but `eval2` comes from `train_1`, so it is optimistic.
 - **Near band is weak** (precision 0.35, mAP 0.31). `eval` is a low, top-down street view with vehicles far larger than in training: the detector fires on signs, bins and roofs and splits large vehicles. Validation is much better (mAP 0.83 / 0.64).
-- **Nothing was changed after seeing these numbers**; any fix must be judged on new data.
+- **Strange looking vehicles for models:** `eval` vehicles are about 8× larger than in training. Roadside objects of 40–110 px (signs, grates, umbrellas, roofs) look like the nearest training vehicles: 70% of false alarms have no vehicle nearby, and they score as high as real hits, so a higher threshold does not help.
+- **Large vehicles get cut by the tiling:** neighbouring 640 px tiles overlap by only about 200 px, so a 200–300 px vehicle crossing a seam is never whole in one tile; 30% of false alarms are fragments or second boxes on labelled vehicles.
+- **Could be an architectural problem:** `yolo26_p34` has no stride-32 level, the one meant for large objects. `yolo26_tiny` kept it and still did worse on `eval`, so the data gap matters more.
+
+#### The main conclusion is simple as possible - need more unique training data
 
 **Training runs** (validation results below):
 
@@ -120,13 +125,17 @@ Runs 1–4 were measured on the earlier validation set (139 frames, `train_3` un
 ![mAP@0.5](result_images/map50.png)
 
 ### What's next
-Roughly from cheapest to most work:
 - Review the 200–400 m errors: missed labels and wrong bands versus real model mistakes.
+- Build a zoomed-in validation set from the training clips' validation frames, simulating a low view, so the fixes below are judged without looking at `eval` (rule 1).
+- Add a second pass on a downscaled whole frame, so large vehicles shrink into the 20–70 px range the model knows and are never cut by tiles; on a drone, rescale frames by the known altitude instead.
 - Report a detection only after 2–3 frames, cutting flickering false alarms for about 0.1 s of delay.
 - Set thresholds by a false-alarm budget instead of F1.
 - Add rotated, blurred and colour-shifted validation copies, so validation rewards robustness.
 - Add blur, noise, compression, low-resolution and colour augmentation.
 - Add more 200–400 m examples of any kind.
+- Train on zoomed-in crops (2–8× upscaled), so 100–300 px vehicles exist in training.
+- Bring back a stride-32 level (P5) for large vehicles, within the 500k limit.
+- Add a low-altitude street clip, so the model learns to reject street furniture (signs, grates, umbrellas) that the highway clips never show.
 - Estimate distance per vehicle class and with camera tilt.
 - Extend validation beyond 13 s of video.
 - Distil from a larger teacher model.
