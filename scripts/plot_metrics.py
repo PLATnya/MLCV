@@ -69,7 +69,7 @@ def plot_bars(metrics: dict, out: Path, title: str) -> None:
         ax.set_xticks(range(len(names)), ticks)
         ax.set_ylim(0, top)
         ax.set_title(label, color=INK, fontsize=11, loc="left")
-    fig.suptitle(f"{title}  |  conf {metrics['conf']}, IoU {metrics['match_iou']}, "
+    fig.suptitle(f"{title}  |  {conf_text(metrics)}, IoU {metrics['match_iou']}, "
                  f"{metrics['minutes']:.2f} min of video", color=INK2, fontsize=10, x=0.01, ha="left")
     fig.tight_layout()
     fig.savefig(out / "metrics_by_band.png", dpi=130)
@@ -91,7 +91,7 @@ def plot_pr(metrics: dict, curves: dict, out: Path) -> None:
     ax.set(xlim=(0, 1), ylim=(0, 1.02))
     ax.set_xlabel("Recall (detection rate)", color=INK2)
     ax.set_ylabel("Precision", color=INK2)
-    ax.set_title(f"Precision-recall by band (dot: conf {metrics['conf']})", color=INK, fontsize=11, loc="left")
+    ax.set_title(f"Precision-recall by band (dot: {conf_text(metrics)})", color=INK, fontsize=11, loc="left")
     ax.legend(frameon=False, labelcolor=INK, loc="lower left")
     fig.tight_layout()
     fig.savefig(out / "pr_curves.png", dpi=130)
@@ -119,8 +119,17 @@ def plot_ttfd(metrics: dict, curves: dict, out: Path) -> None:
     plt.close(fig)
 
 
+def conf_text(metrics: dict) -> str:
+    """The operating confidence: one value, or one per band."""
+    c = metrics["conf"]
+    if not isinstance(c, dict):
+        return f"conf {c}"
+    vals = list(c.values())
+    return f"conf {vals[0]:g}" if len(set(vals)) == 1 else "conf " + " / ".join(f"{v:g}" for v in vals) + " by band"
+
+
 def results_table(metrics: dict, title: str) -> str:
-    rows = [("GT boxes", "gt", "{:d}"), ("Detection rate", "detection_rate", "{:.3f}"),
+    rows = [("Confidence threshold", "conf", "{:.2f}"), ("GT boxes", "gt", "{:d}"), ("Detection rate", "detection_rate", "{:.3f}"),
             ("Precision", "precision", "{:.3f}"),
             ("False alarms / min (new false objects)", "false_alarms_per_min", "{:.1f}"),
             ("False positives per frame", "fp_per_frame", "{:.2f}"),
@@ -129,14 +138,14 @@ def results_table(metrics: dict, title: str) -> str:
             ("Vehicles detected / tracked", None, None), ("mAP@0.5", "map50", "{:.3f}")]
     bands = metrics["bands"]
     lines = [f"# {title}", "",
-             f"Operating confidence {metrics['conf']}, IoU {metrics['match_iou']}, "
+             f"Operating point {conf_text(metrics)}, IoU {metrics['match_iou']}, "
              f"{metrics['minutes']:.2f} min of video.", "",
              "| Metric | " + " | ".join(bands) + " |", "|---|" + "---|" * len(bands)]
     for label, key, spec in rows:
         if key is None:
             cells = [f"{b['tracks_detected']} / {b['tracks']}" for b in bands.values()]
         else:
-            cells = [fmt(b[key], spec) for b in bands.values()]
+            cells = [fmt(b.get(key), spec) for b in bands.values()]
         lines.append(f"| {label} | " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 

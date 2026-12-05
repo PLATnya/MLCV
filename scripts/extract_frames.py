@@ -1,8 +1,10 @@
 #!/usr/bin/env python
 """Extract frames from the training and eval videos.
 
-Training clips are sampled sparsely (default 2 fps) and near-duplicate frames
-are dropped, because neighbouring frames add little and cost review time.
+Training clips are sampled at train_fps (default 2 fps) and near-duplicate
+frames can be dropped (dedup_thresh). configs/extract.json samples them
+densely (10 fps, no dedup) so refine_labels.py can correct their labels over
+time; build_dataset.py then keeps every Nth frame for training.
 Eval clips are sampled densely (default 10 fps) and never deduplicated,
 because time to first detection and false alarms per minute need an even,
 known frame rate.
@@ -17,8 +19,9 @@ Nothing after it is extracted, and the validation window is the last
 val_fraction of the shortened clip.
 
 Validation: the last val_fraction of every training clip (by frame count) is
-also extracted densely at val_fps into the "val" split, the same way as eval
-clips. Training-data builders must leave training frames from that window out.
+extracted densely at val_fps into the "val" split, the same way as eval
+clips. The "train" split stops where that window starts; training-data
+builders still leave a gap before it.
 
 Frames are saved as lossless PNG at native resolution, so small distant
 vehicles keep their edges (the video is already H.264-compressed; JPEG would
@@ -196,8 +199,11 @@ def extract_clip(clip: str, split: str, cfg: dict, out_root: Path,
     if clip in cfg["clip_end_s"]:
         end_idx = min(n_frames, int(round(cfg["clip_end_s"][clip] * src_fps)))
     start_idx = cfg["start_offset"]
+    val_start = int(round(end_idx * (1 - cfg["val_fraction"])))
     if split == "val":
-        start_idx = max(start_idx, int(round(end_idx * (1 - cfg["val_fraction"]))))
+        start_idx = max(start_idx, val_start)
+    elif split == "train" and cfg["val_fraction"] > 0:
+        end_idx = val_start
     if start_idx >= end_idx:
         print(f"[warn] {split} {clip}: start frame {start_idx} is past the last frame ({end_idx - 1})")
     sampler = Sampler(src_fps, target_fps, start_idx)

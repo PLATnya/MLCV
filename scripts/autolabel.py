@@ -27,9 +27,12 @@ source frames version, counts) and one JSON per clip, <clip>.json
 Frame paths are relative to the frames version folder. Coordinates are native
 frame pixels; models is "rtdetr+owlv2", "rtdetr" or "owlv2"; accepted is 1 or
 0. A frame with no detections has an empty list.
-When the latest labels version was made from the same frames version, the new
-version starts as its copy, so a partial run (--clips, --frames, --limit)
-updates only the frames it labels.
+Carry-over: the latest labels version written by autolabel.py with the same
+settings (refined versions from refine_labels.py are skipped) is reused.
+Made from the same frames version, the new version starts as its copy, so a
+partial run (--clips, --frames, --limit) updates only the frames it labels.
+Made from another frames version, frames whose PNG is byte-identical there
+keep their labels and only new or changed frames are labeled.
 
 Examples
     python scripts/autolabel.py --clips train_2 --limit 5
@@ -40,8 +43,10 @@ from __future__ import annotations
 
 import argparse
 import csv
+import filecmp
 import json
 import math
+import os
 import sys
 import time
 from pathlib import Path
@@ -53,7 +58,7 @@ from ensemble_boxes import weighted_boxes_fusion
 from torchvision.ops import box_iou
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from data_versions import create_next, latest, read_info, write_info  # noqa: E402
+from data_versions import all_versions, create_next, latest, read_info, write_info  # noqa: E402
 
 
 # --------------------------------------------------------------------------- #
@@ -257,6 +262,20 @@ def select_frames(frames_dir: Path, args: argparse.Namespace) -> dict[str, list[
     return {c: ps for c, ps in by_clip.items() if ps}
 
 
+def previous_autolabels(labels_root: str, params: dict) -> Path | None:
+    """The latest finished labels version written by autolabel.py with these settings."""
+    for v in reversed(all_versions(labels_root)):
+        if (v / "info.json").exists():
+            info = read_info(v)
+            if "labels" not in info["sources"]:  # refined versions name the labels they came from
+                return v if info["params"] == params else None
+    return None
+
+
+def same_file(a: Path, b: Path) -> bool:
+    return a.is_file() and b.is_file() and (os.path.samefile(a, b) or filecmp.cmp(a, b, shallow=False))
+
+
 def main() -> None:
     args = parse_args()
     cfg = json.loads(args.config.read_text(encoding="utf-8"))
@@ -267,16 +286,27 @@ def main() -> None:
     if cfg["device"].startswith("cuda") and not torch.cuda.is_available():
         sys.exit("CUDA is not available")
 
-    prev = latest(cfg["labels_root"], required=False)
-    if prev is not None and read_info(prev)["sources"]["frames"] != frames_dir.name:
-        prev = None
-    results = {}
+    params = {k: v for k, v in cfg.items() if not k.endswith("_root")}
+    prev = previous_autolabels(cfg["labels_root"], params)
+    results, carried = {}, 0
     if prev is not None:
-        results = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in prev.glob("*.json")
-                   if p.name != "info.json"}
+        prev_results = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in prev.glob("*.json")
+                        if p.name != "info.json"}
+        prev_frames = Path(cfg["frames_root"]) / read_info(prev)["sources"]["frames"]
+        if prev_frames.name == frames_dir.name:
+            results = prev_results
+        else:
+            for clip, paths in jobs.items():
+                old = prev_results.get(clip, {"frames": {}})["frames"]
+                same = {p: old[p] for p in paths if p in old and same_file(prev_frames / p, frames_dir / p)}
+                results[clip] = {"frames": same}
+                carried += len(same)
+            jobs = {c: [p for p in ps if p not in results[c]["frames"]] for c, ps in jobs.items()}
     out_dir = create_next(cfg["labels_root"])
     print(f"Frames {frames_dir.as_posix()} -> {out_dir.as_posix()}, starting from "
-          f"{'labels ' + prev.name if prev else 'no labels'}. Loading models ...")
+          f"{'labels ' + prev.name if prev else 'no labels'}"
+          f"{f' ({carried} identical frames carried over)' if carried else ''}; "
+          f"{sum(map(len, jobs.values()))} frames to label. Loading models ...")
     models = [RTDETRLabeler(cfg["rtdetr"], cfg["device"], cfg["half"]),
               OWLv2Labeler(cfg["owlv2"], cfg["device"], cfg["half"])]
 
@@ -308,7 +338,7 @@ def main() -> None:
         boxes = [b for bs in result["frames"].values() for b in bs]
         stats[clip] = {"frames": len(result["frames"]), "boxes": len(boxes), "accepted": sum(b[6] for b in boxes)}
     sources = {"frames": frames_dir, **({"carried_from": prev} if prev else {})}
-    write_info(out_dir, sources, {k: v for k, v in cfg.items() if not k.endswith("_root")}, stats=stats)
+    write_info(out_dir, sources, params, stats=stats, carried_frames=carried)
     print(f"Saved {out_dir}")
 
 

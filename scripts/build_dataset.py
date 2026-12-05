@@ -5,8 +5,10 @@ Sources: the latest versions of data/frames, data/labels and data/distances
 (labels must come from those frames, distances from those labels).
 
 Frames
-    train  2 fps frames of each training clip, minus every frame within
-           val_gap_s seconds before that clip's validation window
+    train  frames of each training clip at train_fps (every Nth frame of the
+           dense training split, whose labels refine_labels.py corrected over
+           time), minus every frame within val_gap_s seconds before that
+           clip's validation window
     val    the dense validation frames (last share of each training clip,
            extracted by extract_frames.py into the "val" split)
 
@@ -65,8 +67,11 @@ def split_frames(cfg: dict, frames_dir: Path) -> dict[str, list[dict]]:
             sys.exit(f"No validation frames for {clip}; run extract_frames.py with val_fraction > 0")
         val_start_ms = min(float(r["pts_ms"]) for r in val)
         cutoff_ms = val_start_ms - cfg["val_gap_s"] * 1000
-        out["train"] += [r for r in rows if r["clip"] == clip and r["path"].startswith("train/")
-                         and float(r["pts_ms"]) < cutoff_ms]
+        train = sorted((r for r in rows if r["clip"] == clip and r["path"].startswith("train/")),
+                       key=lambda r: float(r["pts_ms"]))
+        dt_s = float(np.median(np.diff([float(r["pts_ms"]) for r in train]))) / 1000 if len(train) > 1 else 1.0
+        step = max(1, round(1 / (cfg["train_fps"] * dt_s)))
+        out["train"] += [r for r in train[::step] if float(r["pts_ms"]) < cutoff_ms]
         out["val"] += val
     return out
 

@@ -19,7 +19,7 @@
     "merge_iou": 0.5,
     "merge_ios": 0.8
   },
-  "conf": 0.25,
+  "conf": "tuned",
   "match_iou": 0.5,
   "track": {"center_dist": 1.5, "max_gap_s": 1.0}
 }

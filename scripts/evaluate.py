@@ -13,7 +13,18 @@ which must come from those labels. Two bands: below band_split_m is
 A ground-truth box takes its own band; an unmatched prediction (false alarm)
 takes the band of its own size.
 
-Metrics per band, at the operating confidence "conf" (IoU >= match_iou):
+Operating point: a prediction is kept when its score reaches the confidence
+of its own band (by its size); the kept predictions are then matched to the
+ground truth (IoU >= match_iou). "conf" in the config is one number for both
+bands or "tuned": the per-band values in <run_dir>/thresholds.json.
+
+Threshold tuning (--tune, validation split only, so eval clips never choose
+a setting): every confidence from 0.05 to 0.95 in steps of 0.01 is tried on
+both bands; each band takes the one with the highest F1 (the balance of its
+detection rate and precision). The sweep and the choice are saved to
+<run_dir>/thresholds.json, and the evaluation then runs at those values.
+
+Metrics per band, at the operating point:
     detection rate     TP / (TP + FN)
     precision          TP / (TP + FP)
     false alarms/min   false-alarm events per minute of video: false boxes are
@@ -36,7 +47,7 @@ results.md in the same folder. When the run folder has mlflow_run.json
 (written by train.py), the metrics, plots and table are added to that MLflow run.
 
 Examples
-    python scripts/evaluate.py
+    python scripts/evaluate.py --run-dir runs/default --tune
     python scripts/evaluate.py --run-dir runs/default
 """
 from __future__ import annotations
@@ -61,6 +72,7 @@ from tracks import build_tracks  # noqa: E402
 
 BANDS = ("0-200 m", "200-400 m")
 MAX_CURVE_POINTS = 1000
+SWEEP = np.round(np.arange(0.05, 0.951, 0.01), 2)  # confidences tried by --tune
 
 
 def load_frames(cfg: dict, frames_dir: Path, labels_dir: Path) -> dict[str, list[dict]]:
@@ -139,8 +151,14 @@ def ratio(a: float, b: float) -> float:
     return a / b if b else float("nan")
 
 
-def compute(clips: dict[str, list[dict]], cfg: dict) -> tuple[dict, dict]:
-    conf, minutes, n_frames = cfg["conf"], 0.0, 0
+def in_band(m: np.ndarray, gb: np.ndarray, pb: np.ndarray, b: int) -> np.ndarray:
+    """Predictions counted in band b: a matched one by its ground truth's band, an unmatched one by its own."""
+    return np.where(m >= 0, gb[np.maximum(m, 0)] == b if len(gb) else False, pb == b)
+
+
+def compute(clips: dict[str, list[dict]], cfg: dict, conf: dict[str, float]) -> tuple[dict, dict]:
+    """Per-band metrics with predictions kept at the confidence of their own band (conf, by band name)."""
+    thr, minutes, n_frames = np.array([conf[n] for n in BANDS]), 0.0, 0
     tp, fn, fp, fa_events = np.zeros(2), np.zeros(2), np.zeros(2), np.zeros(2)
     ap_scores, ap_tp, n_gt = [[], []], [[], []], np.zeros(2)
     ttfd = [[], []]
@@ -150,18 +168,23 @@ def compute(clips: dict[str, list[dict]], cfg: dict) -> tuple[dict, dict]:
         n_frames += len(frames)
         for fr in frames:
             m, gb, pb, sc = fr["match"], fr["gt_band"], fr["pred_band"], fr["scores"]
+            keep = sc >= thr[pb]
+            op = np.full(len(sc), -2)  # operating point: -2 dropped, -1 false, else matched ground truth
+            op[keep] = match(fr["pred"][keep], sc[keep], fr["gt"], cfg["match_iou"])
             for b in (0, 1):
                 n_gt[b] += np.sum(gb == b)
-                in_b = np.where(m >= 0, gb[np.maximum(m, 0)] == b if len(gb) else False, pb == b)
-                ap_scores[b].append(sc[in_b])
-                ap_tp[b].append(m[in_b] >= 0)
-                hit = (sc >= conf) & (m >= 0) & in_b
+                ap_in = in_band(m, gb, pb, b)
+                ap_scores[b].append(sc[ap_in])
+                ap_tp[b].append(m[ap_in] >= 0)
+                op_in = in_band(op, gb, pb, b)
+                hit = (op >= 0) & op_in
                 tp[b] += hit.sum()
-                fp[b] += ((sc >= conf) & (m < 0) & in_b).sum()
+                fp[b] += ((op == -1) & op_in).sum()
                 fn[b] += np.sum(gb == b) - hit.sum()
-            fr["tp_gt"] = set(m[(sc >= conf) & (m >= 0)].tolist())
+            fr["tp_gt"] = set(op[op >= 0].tolist())
+            fr["false"] = op == -1
         max_gap = int(round(cfg["track"]["max_gap_s"] / dt))
-        false = [(fr["scores"] >= conf) & (fr["match"] < 0) for fr in frames]
+        false = [fr["false"] for fr in frames]
         false_boxes = [fr["pred"][f] for fr, f in zip(frames, false)]
         for track in build_tracks(false_boxes, cfg["track"]["center_dist"], max_gap):
             f0, j0 = track[0]
@@ -176,7 +199,7 @@ def compute(clips: dict[str, list[dict]], cfg: dict) -> tuple[dict, dict]:
         ap, rec, prec = average_precision(np.concatenate(ap_scores[b]), np.concatenate(ap_tp[b]), int(n_gt[b]))
         found = [t for t in ttfd[b] if t is not None]
         metrics["bands"][name] = {
-            "gt": int(n_gt[b]), "tp": int(tp[b]), "fn": int(fn[b]), "fp": int(fp[b]),
+            "conf": float(thr[b]), "gt": int(n_gt[b]), "tp": int(tp[b]), "fn": int(fn[b]), "fp": int(fp[b]),
             "detection_rate": ratio(tp[b], tp[b] + fn[b]), "precision": ratio(tp[b], tp[b] + fp[b]),
             "fa_events": int(fa_events[b]), "false_alarms_per_min": ratio(fa_events[b], minutes),
             "fp_per_frame": ratio(fp[b], n_frames),
@@ -187,6 +210,38 @@ def compute(clips: dict[str, list[dict]], cfg: dict) -> tuple[dict, dict]:
         }
         curves[name] = {"recall": thin(rec), "precision": thin(prec), "ttfd": found, "tracks": len(ttfd[b])}
     return metrics, curves
+
+
+def f1(dr: float, prec: float) -> float:
+    return 0.0 if np.isnan(dr) or np.isnan(prec) or dr + prec == 0 else 2 * dr * prec / (dr + prec)
+
+
+def tune(clips: dict[str, list[dict]], cfg: dict) -> dict:
+    """Per band, the swept confidence with the highest F1; returns the content of thresholds.json."""
+    keys = ("detection_rate", "precision", "false_alarms_per_min", "ttfd_mean_s")
+    sweep = []
+    for t in SWEEP:
+        m, _ = compute(clips, cfg, {n: float(t) for n in BANDS})
+        sweep.append({"conf": float(t), **{n: {**{k: m["bands"][n][k] for k in keys},
+                                                "f1": f1(m["bands"][n]["detection_rate"], m["bands"][n]["precision"])}
+                                            for n in BANDS}})
+    conf = {n: max(sweep, key=lambda r: r[n]["f1"])["conf"] for n in BANDS}
+    print("conf  | " + " | ".join(f"{n}: det.rate  prec   F1   FA/min" for n in BANDS))
+    for r in sweep:
+        if round(r["conf"] * 100) % 5 == 0 or r["conf"] in conf.values():
+            print(f"{r['conf']:.2f}  | " + " | ".join(
+                f"{' ' * (len(n) - 2)}{'>>' if conf[n] == r['conf'] else '  '}  {r[n]['detection_rate']:.3f}  "
+                f"{r[n]['precision']:.3f}  {r[n]['f1']:.3f}  {r[n]['false_alarms_per_min']:6.1f}" for n in BANDS))
+    return {"criterion": "highest F1 per band", "split": cfg["split"], "conf": conf, "sweep": sweep}
+
+
+def operating_conf(cfg: dict, run_dir: Path) -> dict[str, float]:
+    if cfg["conf"] != "tuned":
+        return {n: float(cfg["conf"]) for n in BANDS}
+    path = run_dir / "thresholds.json"
+    if not path.exists():
+        sys.exit(f"{path} is missing: run evaluate.py --tune (validation split) first")
+    return json.loads(path.read_text(encoding="utf-8"))["conf"]
 
 
 def thin(curve: np.ndarray) -> list[float]:
@@ -215,9 +270,13 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", type=Path, default=Path("configs/evaluate.json"))
     p.add_argument("--run-dir", type=Path, help="overrides run_dir in the config")
+    p.add_argument("--tune", action="store_true",
+                   help="choose the per-band confidences on the validation split, save them, then evaluate")
     args = p.parse_args()
     cfg = json.loads(args.config.read_text(encoding="utf-8"))
     run_dir = args.run_dir or Path(cfg["run_dir"])
+    if args.tune and cfg["split"] != "val":
+        sys.exit("--tune runs only on the validation split: eval clips must not choose settings")
     frames_dir, labels_dir, dist_dir = (latest(cfg[k]) for k in ("frames_root", "labels_root", "distances_root"))
     check_source(labels_dir, "frames", frames_dir)
     check_source(dist_dir, "labels", labels_dir)
@@ -238,11 +297,18 @@ def main() -> None:
             fr["match"] = match(fr["pred"], fr["scores"], fr["gt"], cfg["match_iou"])
         print(f"[{clip}] {len(frames)} frames")
 
-    metrics, curves = compute(clips, cfg)
+    data = {"frames": frames_dir.name, "labels": labels_dir.name, "distances": dist_dir.name}
+    if args.tune:
+        tuned = tune(clips, cfg)
+        (run_dir / "thresholds.json").write_text(json.dumps(
+            {**tuned, "weights": cfg["weights"], "data": data}, indent=1), encoding="utf-8")
+        print(f"Tuned confidences {tuned['conf']} saved to {run_dir / 'thresholds.json'}")
+    conf = operating_conf(cfg, run_dir)
+    metrics, curves = compute(clips, cfg, conf)
     out = run_dir / f"eval_{cfg['split']}"
     out.mkdir(parents=True, exist_ok=True)
     metrics["config"] = cfg
-    metrics["data"] = {"frames": frames_dir.name, "labels": labels_dir.name, "distances": dist_dir.name}
+    metrics["data"] = data
     (out / "metrics.json").write_text(json.dumps(metrics, indent=1), encoding="utf-8")
     (out / "curves.json").write_text(json.dumps(curves), encoding="utf-8")
     print(report(out, f"{run_dir.name}, {cfg['split']} split ({', '.join(clips)})"))

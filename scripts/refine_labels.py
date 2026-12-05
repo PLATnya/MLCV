@@ -1,9 +1,10 @@
 #!/usr/bin/env python
 """Correct auto-labels on the dense frame sequences using time consistency.
 
-Validation and eval frames are extracted densely (10 fps), so a real vehicle
-shows up in neighbouring frames. The accepted boxes of each sequence (one
-split and clip) are linked into tracks (tracks.py), then:
+Training, validation and eval frames are extracted densely (10 fps), so a
+real vehicle shows up in neighbouring frames. The accepted boxes of each
+sequence (one split and clip, among "splits") are linked into tracks
+(tracks.py), then:
     fix     a box whose width or height differs from the mean of its track
             neighbours in the previous and next frame by more than size_jump
             (relative) gets their mean size, keeping its centre
@@ -15,7 +16,8 @@ split and clip) are linked into tracks (tracks.py), then:
             auto-label candidate, accepted or not, near it in the previous or
             next frame is unaccepted; boxes in a sequence's first or last
             frame are kept, since a vehicle may enter or leave there
-Training frames (2 fps, deduplicated) are too far apart and are left as they are.
+A split extracted sparsely (e.g. training frames at 2 fps) is too far apart
+for this and should be left out of "splits".
 
 Input: the latest labels version, made from the latest frames version.
 Output: the next labels version with every clip file (unaccepted boxes stay as
