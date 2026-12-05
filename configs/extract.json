@@ -12,6 +12,7 @@
     "eval2"
   ],
   "start_offset": 0,
+  "clip_end_s": {"train_3": 13.0},
   "train_fps": 2.0,
   "eval_fps": 10.0,
   "val_fraction": 0.15,

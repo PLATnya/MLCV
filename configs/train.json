@@ -1,8 +1,9 @@
 {
   "project": "runs",
-  "name": "default",
+  "name": "yolo26_p34_flip_rot90",
   "model": "configs/models/yolo26_p34.yaml",
   "init_weights": null,
+  "rot90": 0.5,
   "mlflow": {
     "tracking_uri": "sqlite:///mlruns/mlflow.db",
     "artifact_root": "mlruns/artifacts",
@@ -23,12 +24,13 @@
     "seed": 0
   },
   "train": {
-    "epochs": 60,
+    "epochs": 100,
     "patience": 50,
     "batch": 32,
     "device": 0,
     "workers": 4,
     "cache": "ram",
-    "hsv_s": 0.5
+    "hsv_s": 0.5,
+    "flipud": 0.5
   }
 }

@@ -11,7 +11,10 @@ arguments.
 "init_weights": null trains from scratch; a path to a .pt checkpoint (e.g. an
 earlier run's best.pt) starts from its weights instead, with a fresh optimizer
 and schedule (fine-tuning, not resuming). The checkpoint must fit the "model"
-YAML exactly: every tensor must exist with the same shape, or training stops. The checkpoint Ultralytics keeps as best.pt is chosen on the
+YAML exactly: every tensor must exist with the same shape, or training stops.
+
+"rot90": probability of turning a training image by 90 degrees left or right
+(rot90_augment.py); Ultralytics has no such option, 0 turns it off. The checkpoint Ultralytics keeps as best.pt is chosen on the
 validation split, which comes only from training clips.
 
 MLflow ("mlflow" section): one run per training in the given experiment.
@@ -42,6 +45,7 @@ from ultralytics import YOLO
 from ultralytics.nn.tasks import load_checkpoint
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rot90_augment  # noqa: E402
 from build_dataset import latest_or_build  # noqa: E402
 from data_versions import read_info  # noqa: E402
 
@@ -107,7 +111,8 @@ def main() -> None:
     run = start_mlflow_run(cfg["mlflow"], cfg["name"])
     try:
         mlflow.log_params({f"cfg.{k}": v for k, v in flatten(
-            {"model": cfg["model"], "init_weights": cfg["init_weights"], "dataset": cfg["dataset"]}).items()})
+            {"model": cfg["model"], "init_weights": cfg["init_weights"], "rot90": cfg["rot90"],
+             "dataset": cfg["dataset"]}).items()})
         data_info = read_info(data_yaml.parent)
         mlflow.log_params({"data.dataset": data_info["version"],
                            **{f"data.{k}": v for k, v in data_info["sources"].items()}})
@@ -115,6 +120,7 @@ def main() -> None:
         mlflow.log_artifact(str(args.config))
         mlflow.log_artifact(cfg["model"])
 
+        rot90_augment.install(cfg["rot90"])
         model = YOLO(cfg["model"], task="detect")
         model.train(data=str(data_yaml), project=str(Path(cfg["project"]).resolve()), name=cfg["name"],
                     **({"pretrained": str(init.resolve())} if init else {}), **cfg["train"])

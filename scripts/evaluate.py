@@ -231,7 +231,7 @@ def main() -> None:
         for fr in frames:
             img = cv2.imread(str(frames_dir / fr["path"]), cv2.IMREAD_COLOR)
             fr["pred"], fr["scores"] = predict_frame(model, img, cfg["infer"])
-            width = dcfg["clips"].get(clip, {}).get("full_width_px", img.shape[1])
+            width = dcfg["clips"].get(clip, {}).get("full_width_px", max(img.shape[:2]))  # HFOV spans the long side
             f_px = focal_px(width, dcfg["hfov_deg"])
             fr["gt_band"] = band_of(fr["gt"], f_px, dcfg, cfg["band_split_m"])
             fr["pred_band"] = band_of(fr["pred"], f_px, dcfg, cfg["band_split_m"])

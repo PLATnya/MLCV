@@ -11,6 +11,11 @@ Start offset: start_offset skips the first N source frames of every clip
 (frames are still numbered from the start of the video); sampling starts at
 frame N. The validation window starts at the later of N and its own start.
 
+Clip end: clip_end_s cuts a clip at that time in seconds, e.g.
+{"train_3": 13.0} drops the part where the camera tilts up to the horizon.
+Nothing after it is extracted, and the validation window is the last
+val_fraction of the shortened clip.
+
 Validation: the last val_fraction of every training clip (by frame count) is
 also extracted densely at val_fps into the "val" split, the same way as eval
 clips. Training-data builders must leave training frames from that window out.
@@ -59,6 +64,7 @@ DEFAULTS: dict = {
     "eval_clips": ["eval"],
     "clips": None,             # optional subset of the clips above to process
     "start_offset": 0,         # skip the first N source frames of every clip
+    "clip_end_s": {},          # per clip: stop at this time in seconds
     "train_fps": 2.0,          # 0 = every frame
     "eval_fps": 10.0,          # 0 = every frame
     "val_fraction": 0.15,      # last share of each training clip extracted as validation; 0 = off
@@ -119,6 +125,10 @@ def parse_args() -> dict:
         missing = set(cfg["clips"]) - set(cfg["train_clips"]) - set(cfg["eval_clips"])
         if missing:
             sys.exit(f"--clips not in train_clips or eval_clips: {sorted(missing)}")
+    bad = {c: t for c, t in cfg["clip_end_s"].items()
+           if c not in cfg["train_clips"] + cfg["eval_clips"] or t <= 0}
+    if bad:
+        sys.exit(f"clip_end_s: unknown clips or non-positive times: {bad}")
     if cfg["start_offset"] < 0:
         sys.exit("--start-offset must be >= 0")
     if cfg["png_compression"] not in range(10):
@@ -182,11 +192,14 @@ def extract_clip(clip: str, split: str, cfg: dict, out_root: Path,
         sys.exit(f"OpenCV could not open {video}")
     src_fps = cap.get(cv2.CAP_PROP_FPS)
     n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    end_idx = n_frames
+    if clip in cfg["clip_end_s"]:
+        end_idx = min(n_frames, int(round(cfg["clip_end_s"][clip] * src_fps)))
     start_idx = cfg["start_offset"]
     if split == "val":
-        start_idx = max(start_idx, int(round(n_frames * (1 - cfg["val_fraction"]))))
-    if start_idx >= n_frames:
-        print(f"[warn] {split} {clip}: start frame {start_idx} is past the last frame ({n_frames - 1})")
+        start_idx = max(start_idx, int(round(end_idx * (1 - cfg["val_fraction"]))))
+    if start_idx >= end_idx:
+        print(f"[warn] {split} {clip}: start frame {start_idx} is past the last frame ({end_idx - 1})")
     sampler = Sampler(src_fps, target_fps, start_idx)
 
     rows: list[dict] = []
@@ -195,6 +208,8 @@ def extract_clip(clip: str, split: str, cfg: dict, out_root: Path,
     idx = -1
     while cap.grab():
         idx += 1
+        if idx >= end_idx:
+            break
         if not sampler.select(idx):
             continue
         pts_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
@@ -243,7 +258,7 @@ def extract_clip(clip: str, split: str, cfg: dict, out_root: Path,
     print(f"[done] {split:5s} {clip:8s} {src_fps:.3f} fps -> {target_fps or 'all'} fps | "
           f"candidates {len(rows):4d}  kept {kept:4d}  dedup-dropped {len(rows) - kept:3d}")
     return {"src_fps": round(src_fps, 4), "sampled_fps": round(src_fps if sampler.every else target_fps, 4),
-            "start_frame": start_idx}
+            "start_frame": start_idx, "end_frame": end_idx}
 
 
 def rebuild_manifest(out_root: Path) -> int:
