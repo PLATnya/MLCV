@@ -1,0 +1,25 @@
+{
+  "run_dir": "runs/default",
+  "weights": "weights/best.pt",
+  "split": "val",
+  "clips": ["train_1", "train_2", "train_3", "train_4"],
+  "frames_root": "data/frames",
+  "labels_root": "data/labels",
+  "distances_root": "data/distances",
+  "band_split_m": 200,
+  "infer": {
+    "scale_long_side": 1920,
+    "tile": {"size": 640, "overlap": 0.2},
+    "imgsz": 640,
+    "device": 0,
+    "quantize": 16,
+    "min_conf": 0.001,
+    "max_det": 300,
+    "edge_margin": 3,
+    "merge_iou": 0.5,
+    "merge_ios": 0.8
+  },
+  "conf": 0.25,
+  "match_iou": 0.5,
+  "track": {"center_dist": 1.5, "max_gap_s": 1.0}
+}
