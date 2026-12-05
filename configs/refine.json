@@ -1,0 +1,8 @@
+{
+  "frames_root": "data/frames",
+  "labels_root": "data/labels",
+  "splits": ["train", "val", "eval"],
+  "track": {"center_dist": 1.5, "max_gap_s": 0.3},
+  "candidate_iou": 0.3,
+  "size_jump": 0.5
+}

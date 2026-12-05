@@ -1,25 +1,20 @@
 # =========================================================
 # Aerial vehicle detection: .gitignore
 # Committed: scripts/, configs/, labels/ (text), docs/,
-#            README, shipped weights, demo media
-# Ignored:   raw videos, extracted frames, tiles, runs,
+#            README, shipped weights, demo media, runs, mlruns
+# Ignored:   raw videos, extracted frames, tiles,
 #            downloaded labeler weights, caches
 # =========================================================
 
 # ---------- Local info ----------
 *.md
+!README.md
 *.pdf
 
 # ---------- Data (rebuilt by scripts) ----------
 data/
-videos/
-*.mp4
-*.mov
-*.avi
-*.mkv
-*.MP4
-*.MOV
 
+docs/
 # Short demo video for the deliverable stays committed
 !docs/media/*.mp4
 
@@ -33,11 +28,9 @@ labels/**/*.npy
 labels/**/*.npz
 
 # ---------- Training / inference outputs ----------
-runs/
 outputs/
 predictions/
 wandb/
-mlruns/
 lightning_logs/
 tb_logs/
 *.tfevents.*
@@ -56,6 +49,9 @@ tb_logs/
 !weights/ship/
 !weights/ship/*.pt
 !weights/ship/*.onnx
+# ... and the checkpoints of every training run
+!runs/**/*.pt
+!mlruns/**/*.pt
 
 # Hugging Face / torch hub caches if pointed inside the repo
 .cache/

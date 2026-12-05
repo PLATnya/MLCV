@@ -1,0 +1,22 @@
+nc: 1
+end2end: True
+reg_max: 1
+
+backbone:
+  - [-1, 1, Conv, [16, 3, 2]]
+  - [-1, 1, Conv, [32, 3, 2]]
+  - [-1, 1, C3k2, [32, False, 0.25]]
+  - [-1, 1, Conv, [64, 3, 2]]
+  - [-1, 1, C3k2, [64, False, 0.25]]
+  - [-1, 1, Conv, [96, 3, 2]]
+  - [-1, 1, C3k2, [96, False]]
+  - [-1, 1, SPPF, [96, 5, 3, True]]
+
+head:
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]
+  - [[-1, 4], 1, Concat, [1]]
+  - [-1, 1, C3k2, [64, False]]
+  - [-1, 1, Conv, [64, 3, 2]]
+  - [[-1, 7], 1, Concat, [1]]
+  - [-1, 1, C3k2, [96, False]]
+  - [[10, 13], 1, Detect, [nc]]
