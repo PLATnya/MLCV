@@ -1,0 +1,36 @@
+{
+  "project": "runs",
+  "name": "yolo26_p34_flip_rot90",
+  "model": "configs/models/yolo26_p34.yaml",
+  "init_weights": null,
+  "rot90": 0.5,
+  "mlflow": {
+    "tracking_uri": "sqlite:///mlruns/mlflow.db",
+    "artifact_root": "mlruns/artifacts",
+    "experiment": "vehicle-detector"
+  },
+  "dataset": {
+    "frames_root": "data/frames",
+    "labels_root": "data/labels",
+    "distances_root": "data/distances",
+    "dataset_root": "data/dataset",
+    "train_clips": ["train_1", "train_2", "train_3", "train_4"],
+    "val_gap_s": 1.0,
+    "scale_long_side": 1920,
+    "tile": {"size": 640, "overlap": 0.2},
+    "min_visible": 0.5,
+    "min_box_px": 3,
+    "empty_train_tile_frac": 0.15,
+    "seed": 0
+  },
+  "train": {
+    "epochs": 100,
+    "patience": 50,
+    "batch": 32,
+    "device": 0,
+    "workers": 4,
+    "cache": "ram",
+    "hsv_s": 0.5,
+    "flipud": 0.5
+  }
+}

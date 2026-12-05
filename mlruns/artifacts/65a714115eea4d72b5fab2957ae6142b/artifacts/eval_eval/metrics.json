@@ -1,0 +1,84 @@
+{
+ "minutes": 0.6701599999999993,
+ "frames": 402,
+ "conf": {
+  "0-200 m": 0.3,
+  "200-400 m": 0.34
+ },
+ "match_iou": 0.5,
+ "bands": {
+  "0-200 m": {
+   "conf": 0.3,
+   "gt": 848,
+   "tp": 584,
+   "fn": 264,
+   "fp": 1102,
+   "detection_rate": 0.6886792452830188,
+   "precision": 0.34638196915776986,
+   "fa_events": 206,
+   "false_alarms_per_min": 307.38928017189954,
+   "fp_per_frame": 2.7412935323383083,
+   "tracks": 21,
+   "tracks_detected": 16,
+   "ttfd_median_s": 0.0,
+   "ttfd_mean_s": 0.006249999999999978,
+   "map50": 0.30455996789267364
+  },
+  "200-400 m": {
+   "conf": 0.34,
+   "gt": 1379,
+   "tp": 1131,
+   "fn": 248,
+   "fp": 676,
+   "detection_rate": 0.8201595358955766,
+   "precision": 0.6258992805755396,
+   "fa_events": 201,
+   "false_alarms_per_min": 299.9283753133583,
+   "fp_per_frame": 1.681592039800995,
+   "tracks": 65,
+   "tracks_detected": 53,
+   "ttfd_median_s": 0.0,
+   "ttfd_mean_s": 0.12843018867924533,
+   "map50": 0.7394452364885702
+  }
+ },
+ "config": {
+  "run_dir": "runs/default",
+  "weights": "weights/best.pt",
+  "split": "eval",
+  "clips": [
+   "eval",
+   "eval2"
+  ],
+  "frames_root": "data/frames",
+  "labels_root": "data/labels",
+  "distances_root": "data/distances",
+  "band_split_m": 200,
+  "infer": {
+   "scale_long_side": 1920,
+   "tile": {
+    "size": 640,
+    "overlap": 0.2
+   },
+   "imgsz": 640,
+   "device": 0,
+   "quantize": 16,
+   "min_conf": 0.001,
+   "max_det": 300,
+   "edge_margin": 3,
+   "merge_iou": 0.5,
+   "merge_ios": 0.8
+  },
+  "conf": "tuned",
+  "match_iou": 0.5,
+  "track": {
+   "center_dist": 1.5,
+   "max_gap_s": 1.0
+  }
+ },
+ "data": {
+  "frames": "v3",
+  "labels": "v6",
+  "distances": "v4"
+ }
+}
