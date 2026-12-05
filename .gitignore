@@ -13,14 +13,6 @@
 
 # ---------- Data (rebuilt by scripts) ----------
 data/
-videos/
-*.mp4
-*.mov
-*.avi
-*.mkv
-*.MP4
-*.MOV
-
 
 docs/
 # Short demo video for the deliverable stays committed
