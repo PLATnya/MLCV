@@ -1,0 +1,13 @@
+{
+  "frames_root": "data/frames",
+  "labels_root": "data/labels",
+  "distances_root": "data/distances",
+  "hfov_deg": 73.0,
+  "ref_length_m": 4.5,
+  "ref_width_m": 1.8,
+  "size_measure": "max_side",
+  "accepted_only": true,
+  "bands_m": [200, 400],
+  "sensitivity": {"hfov_deg": 5.0, "ref_length_m": 0.3},
+  "clips": {"eval2": {"full_width_px": 1920}}
+}

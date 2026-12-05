@@ -7,18 +7,33 @@ Eval clips are sampled densely (default 10 fps) and never deduplicated,
 because time to first detection and false alarms per minute need an even,
 known frame rate.
 
+Start offset: start_offset skips the first N source frames of every clip
+(frames are still numbered from the start of the video); sampling starts at
+frame N. The validation window starts at the later of N and its own start.
+
+Validation: the last val_fraction of every training clip (by frame count) is
+also extracted densely at val_fps into the "val" split, the same way as eval
+clips. Training-data builders must leave training frames from that window out.
+
 Frames are saved as lossless PNG at native resolution, so small distant
 vehicles keep their edges (the video is already H.264-compressed; JPEG would
 compress it a second time). Every candidate frame is written to a
 manifest with its source frame index and timestamp; frames dropped as
 duplicates have an empty path.
 
+Output: every run writes the next version folder, frames_root/v<N>/
+    <split>/<clip>/<clip>_f<frame>.png, <split>/<clip>/manifest.csv,
+    manifest.csv (all clips) and info.json (settings, fps per clip).
+With --clips, the other clips are carried over from the latest version as
+hard links, so every version is complete.
+
 Parameter precedence: built-in defaults < --config JSON < command line.
 
 Examples
     python scripts/extract_frames.py --config configs/extract.json
     python scripts/extract_frames.py --train-fps 1 --eval-fps 0
-    python scripts/extract_frames.py --clips train_2 --overwrite
+    python scripts/extract_frames.py --clips train_2
+    python scripts/extract_frames.py --clips train_1 --start-offset 150
     python scripts/extract_frames.py --dry-run
 """
 from __future__ import annotations
@@ -26,7 +41,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
-import shutil
+import os
 import sys
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
@@ -34,21 +49,26 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from data_versions import create_next, latest, read_info, write_info  # noqa: E402
+
 DEFAULTS: dict = {
     "videos_dir": "videos",
-    "out_dir": "data/frames",
+    "frames_root": "data/frames",
     "train_clips": ["train_1", "train_2", "train_3", "train_4"],
     "eval_clips": ["eval"],
     "clips": None,             # optional subset of the clips above to process
+    "start_offset": 0,         # skip the first N source frames of every clip
     "train_fps": 2.0,          # 0 = every frame
     "eval_fps": 10.0,          # 0 = every frame
-    "png_compression": 3,      # 0 (fast, big) .. 9 (slow, small); lossless either way
+    "val_fraction": 0.15,      # last share of each training clip extracted as validation; 0 = off
+    "val_fps": 10.0,           # 0 = every frame
+    "png_compression": 3,     # 0 (fast, big) .. 9 (slow, small); lossless either way
     "dedup_thresh": 0.1,       # % of pixels changed vs last kept frame below which a
                                # training frame is a duplicate; 0 = off
     "dedup_pixel_delta": 25,   # grey-level change (0-255) that counts a pixel as changed
     "dedup_width": 480,        # width the dedup comparison runs at
     "workers": 4,              # parallel image writers
-    "overwrite": False,
     "dry_run": False,
 }
 
@@ -63,18 +83,21 @@ def parse_args() -> dict:
     )
     p.add_argument("--config", type=Path, help="JSON file with any of the keys below")
     p.add_argument("--videos-dir", dest="videos_dir")
-    p.add_argument("--out-dir", dest="out_dir")
+    p.add_argument("--frames-root", dest="frames_root")
     p.add_argument("--train-clips", dest="train_clips", nargs="+")
     p.add_argument("--eval-clips", dest="eval_clips", nargs="+")
     p.add_argument("--clips", nargs="+", help="process only these clips")
+    p.add_argument("--start-offset", dest="start_offset", type=int,
+                   help="skip the first N source frames of every clip")
     p.add_argument("--train-fps", dest="train_fps", type=float)
     p.add_argument("--eval-fps", dest="eval_fps", type=float)
+    p.add_argument("--val-fraction", dest="val_fraction", type=float)
+    p.add_argument("--val-fps", dest="val_fps", type=float)
     p.add_argument("--png-compression", dest="png_compression", type=int)
     p.add_argument("--dedup-thresh", dest="dedup_thresh", type=float)
     p.add_argument("--dedup-pixel-delta", dest="dedup_pixel_delta", type=float)
     p.add_argument("--dedup-width", dest="dedup_width", type=int)
     p.add_argument("--workers", type=int)
-    p.add_argument("--overwrite", action="store_true", default=None)
     p.add_argument("--dry-run", dest="dry_run", action="store_true", default=None)
     args = vars(p.parse_args())
 
@@ -96,25 +119,30 @@ def parse_args() -> dict:
         missing = set(cfg["clips"]) - set(cfg["train_clips"]) - set(cfg["eval_clips"])
         if missing:
             sys.exit(f"--clips not in train_clips or eval_clips: {sorted(missing)}")
+    if cfg["start_offset"] < 0:
+        sys.exit("--start-offset must be >= 0")
     if cfg["png_compression"] not in range(10):
         sys.exit("--png-compression must be 0..9")
     return cfg
 
 
 class Sampler:
-    """Picks the source frame nearest to each target time k / target_fps."""
+    """Picks the source frame nearest to each target time, from frame start_idx on."""
 
-    def __init__(self, src_fps: float, target_fps: float):
+    def __init__(self, src_fps: float, target_fps: float, start_idx: int = 0):
         self.every = target_fps <= 0 or target_fps >= src_fps
         self.step = 1.0 if self.every else src_fps / target_fps
+        self.start = start_idx
         self.k = 0
 
     def select(self, idx: int) -> bool:
+        if idx < self.start:
+            return False
         if self.every:
             return True
-        while round(self.k * self.step) < idx:
+        while self.start + round(self.k * self.step) < idx:
             self.k += 1
-        if round(self.k * self.step) == idx:
+        if self.start + round(self.k * self.step) == idx:
             self.k += 1
             return True
         return False
@@ -136,29 +164,30 @@ def write_png(path: Path, frame: np.ndarray, params: list[int]) -> None:
 
 
 def extract_clip(clip: str, split: str, cfg: dict, out_root: Path,
-                 pool: ThreadPoolExecutor) -> dict | None:
-    """Extract one clip; returns its info for extract_info.json, None if skipped."""
+                 pool: ThreadPoolExecutor) -> dict:
+    """Extract one clip; returns its fps info for info.json."""
     video = Path(cfg["videos_dir"]) / f"{clip}.mp4"
     if not video.exists():
         sys.exit(f"Missing video: {video}")
-    target_fps = cfg["train_fps"] if split == "train" else cfg["eval_fps"]
+    target_fps = {"train": cfg["train_fps"], "eval": cfg["eval_fps"], "val": cfg["val_fps"]}[split]
     dedup_on = split == "train" and cfg["dedup_thresh"] > 0
     png_params = [cv2.IMWRITE_PNG_COMPRESSION, int(cfg["png_compression"])]
 
     clip_dir = out_root / split / clip
     if not cfg["dry_run"]:
-        if clip_dir.exists():
-            if not cfg["overwrite"]:
-                print(f"[skip] {clip}: {clip_dir} exists (use --overwrite to redo)")
-                return None
-            shutil.rmtree(clip_dir)
         clip_dir.mkdir(parents=True)
 
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
         sys.exit(f"OpenCV could not open {video}")
     src_fps = cap.get(cv2.CAP_PROP_FPS)
-    sampler = Sampler(src_fps, target_fps)
+    n_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    start_idx = cfg["start_offset"]
+    if split == "val":
+        start_idx = max(start_idx, int(round(n_frames * (1 - cfg["val_fraction"]))))
+    if start_idx >= n_frames:
+        print(f"[warn] {split} {clip}: start frame {start_idx} is past the last frame ({n_frames - 1})")
+    sampler = Sampler(src_fps, target_fps, start_idx)
 
     rows: list[dict] = []
     pending: list[Future] = []
@@ -213,12 +242,12 @@ def extract_clip(clip: str, split: str, cfg: dict, out_root: Path,
     kept = sum(1 for r in rows if r["path"])
     print(f"[done] {split:5s} {clip:8s} {src_fps:.3f} fps -> {target_fps or 'all'} fps | "
           f"candidates {len(rows):4d}  kept {kept:4d}  dedup-dropped {len(rows) - kept:3d}")
-    return {"src_fps": round(src_fps, 4),
-            "sampled_fps": round(src_fps if sampler.every else target_fps, 4)}
+    return {"src_fps": round(src_fps, 4), "sampled_fps": round(src_fps if sampler.every else target_fps, 4),
+            "start_frame": start_idx}
 
 
 def rebuild_manifest(out_root: Path) -> int:
-    """Merge every per-clip manifest into out_dir/manifest.csv."""
+    """Merge every per-clip manifest into the version's manifest.csv."""
     rows = []
     for path in sorted(out_root.glob("*/*/manifest.csv")):
         with open(path, newline="", encoding="utf-8") as fh:
@@ -230,40 +259,52 @@ def rebuild_manifest(out_root: Path) -> int:
     return sum(1 for r in rows if r["path"])
 
 
-def save_run_info(out_root: Path, cfg: dict, clips: dict) -> None:
-    """Settings of the last run plus fps per clip, kept across partial reruns."""
-    info_path = out_root / "extract_info.json"
-    info = {"clips": {}}
-    if info_path.exists():
-        info = json.loads(info_path.read_text(encoding="utf-8"))
-    info["clips"].update(clips)
-    info["params"] = {k: v for k, v in cfg.items() if k not in ("overwrite", "dry_run")}
-    info_path.write_text(json.dumps(info, indent=2), encoding="utf-8")
+def carry_over(prev: Path, out_root: Path, done: set[tuple[str, str]]) -> dict:
+    """Hard-link the clips this run did not extract from the previous version."""
+    clips = {}
+    prev_clips = read_info(prev)["clips"]
+    for clip_dir in sorted(prev.glob("*/*/")):
+        split, clip = clip_dir.parent.name, clip_dir.name
+        if (clip, split) in done:
+            continue
+        dst = out_root / split / clip
+        dst.mkdir(parents=True)
+        for f in clip_dir.iterdir():
+            os.link(f, dst / f.name)
+        key = f"val/{clip}" if split == "val" else clip
+        clips[key] = {**prev_clips[key], "carried_from": prev.name}
+        print(f"[carry] {split:5s} {clip:8s} from {prev.name}")
+    return clips
 
 
 def main() -> None:
     cfg = parse_args()
-    out_root = Path(cfg["out_dir"])
     jobs = [(c, "train") for c in cfg["train_clips"]] + [(c, "eval") for c in cfg["eval_clips"]]
+    if cfg["val_fraction"] > 0:
+        jobs += [(c, "val") for c in cfg["train_clips"]]
     if cfg["clips"]:
         jobs = [j for j in jobs if j[0] in cfg["clips"]]
+    prev = latest(cfg["frames_root"], required=False)
+    out_root = Path(cfg["frames_root"]) / "dry-run" if cfg["dry_run"] else create_next(cfg["frames_root"])
 
     print(f"Output: {out_root.resolve()}  "
           f"train {cfg['train_fps']} fps (dedup {cfg['dedup_thresh']})  "
-          f"eval {cfg['eval_fps']} fps  {'DRY RUN' if cfg['dry_run'] else ''}")
+          f"eval {cfg['eval_fps']} fps  start frame {cfg['start_offset']}  val last {cfg['val_fraction']:.0%} at {cfg['val_fps']} fps  "
+          f"{'DRY RUN' if cfg['dry_run'] else ''}")
     clips = {}
     with ThreadPoolExecutor(max_workers=max(1, cfg["workers"])) as pool:
         for clip, split in jobs:
-            info = extract_clip(clip, split, cfg, out_root, pool)
-            if info is not None:
-                clips[clip] = info
+            clips[f"val/{clip}" if split == "val" else clip] = extract_clip(clip, split, cfg, out_root, pool)
 
     if cfg["dry_run"]:
         print("Dry run: nothing written.")
         return
+    if cfg["clips"] and prev is not None:
+        clips.update(carry_over(prev, out_root, set(jobs)))
     total = rebuild_manifest(out_root)
-    save_run_info(out_root, cfg, clips)
-    print(f"Manifest: {out_root / 'manifest.csv'} ({total} kept frames across all clips)")
+    write_info(out_root, {}, {k: v for k, v in cfg.items() if k != "dry_run"},
+               clips=dict(sorted(clips.items())), frames=total)
+    print(f"Saved {out_root} ({total} kept frames across all clips)")
 
 
 if __name__ == "__main__":

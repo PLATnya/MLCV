@@ -20,12 +20,16 @@ Per frame
        fused score is at least accept.min_score. Other boxes are kept as
        review candidates (accepted = 0), not dropped.
 
-Output: one JSON per clip, out_dir/<clip>.json
-    {"params": {...},
-     "frames": {"<frame path>": [[x1, y1, x2, y2, score, models, accepted], ...]}}
-Coordinates are native frame pixels; models is "rtdetr+owlv2", "rtdetr" or
-"owlv2"; accepted is 1 or 0. A frame with no detections has an empty list.
-Re-running updates only the frames processed in that run.
+Input: the latest frames version, frames_root/v<N>.
+Output: the next labels version, labels_root/v<M>/, with info.json (settings,
+source frames version, counts) and one JSON per clip, <clip>.json
+    {"frames": {"<frame path>": [[x1, y1, x2, y2, score, models, accepted], ...]}}
+Frame paths are relative to the frames version folder. Coordinates are native
+frame pixels; models is "rtdetr+owlv2", "rtdetr" or "owlv2"; accepted is 1 or
+0. A frame with no detections has an empty list.
+When the latest labels version was made from the same frames version, the new
+version starts as its copy, so a partial run (--clips, --frames, --limit)
+updates only the frames it labels.
 
 Examples
     python scripts/autolabel.py --clips train_2 --limit 5
@@ -47,6 +51,9 @@ import numpy as np
 import torch
 from ensemble_boxes import weighted_boxes_fusion
 from torchvision.ops import box_iou
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from data_versions import create_next, latest, read_info, write_info  # noqa: E402
 
 
 # --------------------------------------------------------------------------- #
@@ -222,14 +229,13 @@ def parse_args() -> argparse.Namespace:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", type=Path, default=Path("configs/autolabel.json"))
     p.add_argument("--clips", nargs="+", help="clips to label (default: all in the manifest)")
-    p.add_argument("--frames", nargs="+", help="frame paths relative to frames_dir")
+    p.add_argument("--frames", nargs="+", help="frame paths relative to the frames version folder")
     p.add_argument("--limit", type=int, help="label only N evenly spaced frames per clip")
-    p.add_argument("--out-dir", dest="out_dir", type=Path)
     return p.parse_args()
 
 
-def select_frames(cfg: dict, args: argparse.Namespace) -> dict[str, list[str]]:
-    with open(cfg["manifest"], newline="", encoding="utf-8") as fh:
+def select_frames(frames_dir: Path, args: argparse.Namespace) -> dict[str, list[str]]:
+    with open(frames_dir / "manifest.csv", newline="", encoding="utf-8") as fh:
         rows = [r for r in csv.DictReader(fh) if r["path"]]
     by_clip: dict[str, list[str]] = {}
     for r in rows:
@@ -254,26 +260,29 @@ def select_frames(cfg: dict, args: argparse.Namespace) -> dict[str, list[str]]:
 def main() -> None:
     args = parse_args()
     cfg = json.loads(args.config.read_text(encoding="utf-8"))
-    out_dir = args.out_dir or Path(cfg["out_dir"])
-    jobs = select_frames(cfg, args)
+    frames_dir = latest(cfg["frames_root"])
+    jobs = select_frames(frames_dir, args)
     if not jobs:
         sys.exit("No frames selected")
     if cfg["device"].startswith("cuda") and not torch.cuda.is_available():
         sys.exit("CUDA is not available")
 
-    print("Loading models ...")
+    prev = latest(cfg["labels_root"], required=False)
+    if prev is not None and read_info(prev)["sources"]["frames"] != frames_dir.name:
+        prev = None
+    results = {}
+    if prev is not None:
+        results = {p.stem: json.loads(p.read_text(encoding="utf-8")) for p in prev.glob("*.json")
+                   if p.name != "info.json"}
+    out_dir = create_next(cfg["labels_root"])
+    print(f"Frames {frames_dir.as_posix()} -> {out_dir.as_posix()}, starting from "
+          f"{'labels ' + prev.name if prev else 'no labels'}. Loading models ...")
     models = [RTDETRLabeler(cfg["rtdetr"], cfg["device"], cfg["half"]),
               OWLv2Labeler(cfg["owlv2"], cfg["device"], cfg["half"])]
-    out_dir.mkdir(parents=True, exist_ok=True)
-    frames_dir = Path(cfg["frames_dir"])
 
     for clip, paths in jobs.items():
         upscale = float(cfg["upscale"].get(clip, 1.0))
-        out_path = out_dir / f"{clip}.json"
-        result = {"frames": {}}
-        if out_path.exists():
-            result = json.loads(out_path.read_text(encoding="utf-8"))
-        result["params"] = {k: v for k, v in cfg.items() if k not in ("frames_dir", "manifest", "out_dir")}
+        result = results.setdefault(clip, {"frames": {}})
         for path in paths:
             t0 = time.time()
             img = cv2.imread(str(frames_dir / path), cv2.IMREAD_COLOR)
@@ -290,8 +299,17 @@ def main() -> None:
                   f"  -> fused {len(fused)} (both {both}), accepted {accepted}"
                   f"  {time.time() - t0:.1f} s")
         result["frames"] = dict(sorted(result["frames"].items()))
-        out_path.write_text(json.dumps(result, indent=1), encoding="utf-8")
-        print(f"Saved {out_path}")
+        (out_dir / f"{clip}.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+
+    stats = {}
+    for clip, result in sorted(results.items()):
+        if clip not in jobs:
+            (out_dir / f"{clip}.json").write_text(json.dumps(result, indent=1), encoding="utf-8")
+        boxes = [b for bs in result["frames"].values() for b in bs]
+        stats[clip] = {"frames": len(result["frames"]), "boxes": len(boxes), "accepted": sum(b[6] for b in boxes)}
+    sources = {"frames": frames_dir, **({"carried_from": prev} if prev else {})}
+    write_info(out_dir, sources, {k: v for k, v in cfg.items() if not k.endswith("_root")}, stats=stats)
+    print(f"Saved {out_dir}")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 {
   "videos_dir": "videos",
-  "out_dir": "data/frames",
+  "frames_root": "data/frames",
   "train_clips": [
     "train_1",
     "train_2",
@@ -11,8 +11,11 @@
     "eval",
     "eval2"
   ],
+  "start_offset": 0,
   "train_fps": 2.0,
   "eval_fps": 10.0,
+  "val_fraction": 0.15,
+  "val_fps": 10.0,
   "png_compression": 3,
   "dedup_thresh": 0.1,
   "dedup_pixel_delta": 25,

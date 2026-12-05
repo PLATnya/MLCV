@@ -1,7 +1,6 @@
 {
-  "frames_dir": "data/frames",
-  "manifest": "data/frames/manifest.csv",
-  "out_dir": "labels/v0_auto",
+  "frames_root": "data/frames",
+  "labels_root": "data/labels",
   "device": "cuda",
   "half": true,
   "upscale": {"train_1": 2.0, "eval2": 2.0},
