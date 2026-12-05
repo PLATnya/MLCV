@@ -9,6 +9,7 @@ Box colours show which models found the box:
     green   both RT-DETR and OWLv2
     yellow  RT-DETR only
     magenta OWLv2 only
+    cyan    interpolated by refine_labels.py
 Each box is labelled with its fused score. --accepted-only draws just the boxes
 autolabel.py accepted as labels (the final decision); otherwise review
 candidates are drawn too. Frames narrower than --min-width are enlarged first,
@@ -30,8 +31,9 @@ import cv2
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from data_versions import latest, read_info  # noqa: E402
 
-COLORS = {"rtdetr+owlv2": (0, 200, 0), "rtdetr": (0, 210, 255), "owlv2": (255, 0, 255)}
-NAMES = {"rtdetr+owlv2": "both", "rtdetr": "RT-DETR only", "owlv2": "OWLv2 only"}
+COLORS = {"rtdetr+owlv2": (0, 200, 0), "rtdetr": (0, 210, 255), "owlv2": (255, 0, 255),
+          "interp": (255, 255, 0)}
+NAMES = {"rtdetr+owlv2": "both", "rtdetr": "RT-DETR only", "owlv2": "OWLv2 only", "interp": "interpolated"}
 
 
 def draw(img, boxes: list, title: str, min_width: int):

@@ -16,7 +16,11 @@ takes the band of its own size.
 Metrics per band, at the operating confidence "conf" (IoU >= match_iou):
     detection rate     TP / (TP + FN)
     precision          TP / (TP + FP)
-    false alarms/min   FP per minute of video
+    false alarms/min   false-alarm events per minute of video: false boxes are
+                       linked across frames, and a false object that persists
+                       counts once (band of its first box), so the value does
+                       not depend on the frame rate
+    FP per frame       false boxes per frame (FPPI)
     time to first det. per ground-truth track (vehicles linked across frames),
                        seconds from its first appearance to its first TP; the
                        track's band is its band at first appearance
@@ -53,6 +57,7 @@ from autolabel import inner_edge_mask, suppress, tile_grid  # noqa: E402
 from estimate_distance import focal_px, size_and_ref  # noqa: E402
 from data_versions import check_source, latest, read_info  # noqa: E402
 from plot_metrics import report  # noqa: E402
+from tracks import build_tracks  # noqa: E402
 
 BANDS = ("0-200 m", "200-400 m")
 MAX_CURVE_POINTS = 1000
@@ -119,33 +124,6 @@ def band_of(boxes: np.ndarray, f_px: float, dcfg: dict, split_m: float) -> np.nd
     return (f_px * ref / np.maximum(size, 1e-6) >= split_m).astype(int)
 
 
-def build_tracks(frames: list[dict], center_dist: float, max_gap: int) -> list[list[tuple[int, int]]]:
-    """Link ground-truth boxes across frames by nearest centre (within center_dist x box size)."""
-    tracks, last = [], []
-    for fi, fr in enumerate(frames):
-        gt = fr["gt"]
-        c = (gt[:, :2] + gt[:, 2:]) / 2
-        free = np.ones(len(gt), dtype=bool)
-        alive = [k for k, (lf, _) in enumerate(last) if fi - lf <= max_gap + 1]
-        if alive and len(gt):
-            prev = np.stack([last[k][1] for k in alive])
-            pc = (prev[:, :2] + prev[:, 2:]) / 2
-            scale = np.maximum(prev[:, 2] - prev[:, 0], prev[:, 3] - prev[:, 1])
-            d = np.linalg.norm(pc[:, None] - c[None], axis=2) / scale[:, None]
-            for a, j in zip(*np.unravel_index(np.argsort(d, axis=None), d.shape)):
-                if d[a, j] > center_dist:
-                    break
-                k = alive[a]
-                if free[j] and last[k][0] != fi:
-                    tracks[k].append((fi, j))
-                    last[k] = (fi, gt[j])
-                    free[j] = False
-        for j in np.flatnonzero(free):
-            tracks.append([(fi, j)])
-            last.append((fi, gt[j]))
-    return tracks
-
-
 def average_precision(scores: np.ndarray, is_tp: np.ndarray, n_gt: int) -> tuple[float, np.ndarray, np.ndarray]:
     """AP from Ultralytics' compute_ap (COCO 101-point), plus the recall and precision curves."""
     if n_gt == 0:
@@ -162,13 +140,14 @@ def ratio(a: float, b: float) -> float:
 
 
 def compute(clips: dict[str, list[dict]], cfg: dict) -> tuple[dict, dict]:
-    conf, minutes = cfg["conf"], 0.0
-    tp, fn, fp = np.zeros(2), np.zeros(2), np.zeros(2)
+    conf, minutes, n_frames = cfg["conf"], 0.0, 0
+    tp, fn, fp, fa_events = np.zeros(2), np.zeros(2), np.zeros(2), np.zeros(2)
     ap_scores, ap_tp, n_gt = [[], []], [[], []], np.zeros(2)
     ttfd = [[], []]
     for frames in clips.values():
         dt = float(np.median(np.diff([fr["t"] for fr in frames]))) if len(frames) > 1 else 0.1
         minutes += len(frames) * dt / 60
+        n_frames += len(frames)
         for fr in frames:
             m, gb, pb, sc = fr["match"], fr["gt_band"], fr["pred_band"], fr["scores"]
             for b in (0, 1):
@@ -182,19 +161,25 @@ def compute(clips: dict[str, list[dict]], cfg: dict) -> tuple[dict, dict]:
                 fn[b] += np.sum(gb == b) - hit.sum()
             fr["tp_gt"] = set(m[(sc >= conf) & (m >= 0)].tolist())
         max_gap = int(round(cfg["track"]["max_gap_s"] / dt))
-        for track in build_tracks(frames, cfg["track"]["center_dist"], max_gap):
+        false = [(fr["scores"] >= conf) & (fr["match"] < 0) for fr in frames]
+        false_boxes = [fr["pred"][f] for fr, f in zip(frames, false)]
+        for track in build_tracks(false_boxes, cfg["track"]["center_dist"], max_gap):
+            f0, j0 = track[0]
+            fa_events[frames[f0]["pred_band"][false[f0]][j0]] += 1
+        for track in build_tracks([fr["gt"] for fr in frames], cfg["track"]["center_dist"], max_gap):
             f0, j0 = track[0]
             hits = [fi for fi, j in track if j in frames[fi]["tp_gt"]]
             ttfd[frames[f0]["gt_band"][j0]].append(frames[hits[0]]["t"] - frames[f0]["t"] if hits else None)
 
-    metrics, curves = {"minutes": minutes, "conf": conf, "match_iou": cfg["match_iou"], "bands": {}}, {}
+    metrics, curves = {"minutes": minutes, "frames": n_frames, "conf": conf, "match_iou": cfg["match_iou"], "bands": {}}, {}
     for b, name in enumerate(BANDS):
         ap, rec, prec = average_precision(np.concatenate(ap_scores[b]), np.concatenate(ap_tp[b]), int(n_gt[b]))
         found = [t for t in ttfd[b] if t is not None]
         metrics["bands"][name] = {
             "gt": int(n_gt[b]), "tp": int(tp[b]), "fn": int(fn[b]), "fp": int(fp[b]),
             "detection_rate": ratio(tp[b], tp[b] + fn[b]), "precision": ratio(tp[b], tp[b] + fp[b]),
-            "false_alarms_per_min": ratio(fp[b], minutes),
+            "fa_events": int(fa_events[b]), "false_alarms_per_min": ratio(fa_events[b], minutes),
+            "fp_per_frame": ratio(fp[b], n_frames),
             "tracks": len(ttfd[b]), "tracks_detected": len(found),
             "ttfd_median_s": float(np.median(found)) if found else float("nan"),
             "ttfd_mean_s": float(np.mean(found)) if found else float("nan"),

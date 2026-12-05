@@ -121,7 +121,9 @@ def plot_ttfd(metrics: dict, curves: dict, out: Path) -> None:
 
 def results_table(metrics: dict, title: str) -> str:
     rows = [("GT boxes", "gt", "{:d}"), ("Detection rate", "detection_rate", "{:.3f}"),
-            ("Precision", "precision", "{:.3f}"), ("False alarms / min", "false_alarms_per_min", "{:.1f}"),
+            ("Precision", "precision", "{:.3f}"),
+            ("False alarms / min (new false objects)", "false_alarms_per_min", "{:.1f}"),
+            ("False positives per frame", "fp_per_frame", "{:.2f}"),
             ("Time to first detection, median s", "ttfd_median_s", "{:.2f}"),
             ("Time to first detection, mean s", "ttfd_mean_s", "{:.2f}"),
             ("Vehicles detected / tracked", None, None), ("mAP@0.5", "map50", "{:.3f}")]
